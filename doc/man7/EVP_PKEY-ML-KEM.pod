@@ -97,6 +97,18 @@ are empty.
 Once a public or private key component is set, no further changes are allowed.
 This parameter is gettable and settable (once only).
 
+=item "hybrid-classical-pub" (B<OSSL_PKEY_PARAM_HYBRID_CLASSICAL_PUB_KEY>) <octet string>
+
+Used for getting the classical part of a hybrid public key.
+This parameter is only available for hybrid post-quantum constructions.
+This parameter is only gettable.
+
+=item "hybrid-pq-pub" (B<OSSL_PKEY_PARAM_HYBRID_PQ_PUB_KEY>) <octet string>
+
+Used for getting the post-quantum part of a hybrid public key.
+This parameter is only available for hybrid post-quantum constructions.
+This parameter is only gettable.
+
 =back
 
 =head2 Provider configuration parameters

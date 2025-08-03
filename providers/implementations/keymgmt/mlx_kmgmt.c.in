@@ -38,8 +38,8 @@ static OSSL_FUNC_keymgmt_has_fn mlx_kem_has;
 static OSSL_FUNC_keymgmt_match_fn mlx_kem_match;
 static OSSL_FUNC_keymgmt_import_fn mlx_kem_import;
 static OSSL_FUNC_keymgmt_export_fn mlx_kem_export;
-static OSSL_FUNC_keymgmt_import_types_fn mlx_kem_imexport_types;
-static OSSL_FUNC_keymgmt_export_types_fn mlx_kem_imexport_types;
+static OSSL_FUNC_keymgmt_import_types_fn mlx_kem_import_types;
+static OSSL_FUNC_keymgmt_export_types_fn mlx_kem_export_types;
 static OSSL_FUNC_keymgmt_dup_fn mlx_kem_dup;
 
 static const int minimal_selection = OSSL_KEYMGMT_SELECT_DOMAIN_PARAMETERS
@@ -147,7 +147,17 @@ static int mlx_kem_match(const void *vkey1, const void *vkey2, int selection)
         && EVP_PKEY_eq(key1->xkey, key2->xkey);
 }
 
-{- produce_param_decoder('ml_kem_import_export',
+#ifndef ml_kem_export_list
+static const OSSL_PARAM ml_kem_export_list[] = {
+    OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PRIV_KEY, NULL, 0),
+    OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PUB_KEY, NULL, 0),
+    OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_HYBRID_CLASSICAL_PUB_KEY, NULL, 0),
+    OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_HYBRID_PQ_PUB_KEY, NULL, 0),
+    OSSL_PARAM_END
+};
+#endif
+
+{- produce_param_decoder('ml_kem_import',
                          (['PKEY_PARAM_PRIV_KEY', 'privkey', 'octet_string'],
                           ['PKEY_PARAM_PUB_KEY',  'pubkey',  'octet_string'],
                          )); -}
@@ -155,6 +165,8 @@ static int mlx_kem_match(const void *vkey1, const void *vkey2, int selection)
 typedef struct export_cb_arg_st {
     const char *algorithm_name;
     uint8_t *pubenc;
+    uint8_t *xpubenc;
+    uint8_t *mpubenc;
     uint8_t *prvenc;
     int      pubcount;
     int      prvcount;
@@ -168,10 +180,10 @@ typedef struct export_cb_arg_st {
 static int export_sub_cb(const OSSL_PARAM *params, void *varg)
 {
     EXPORT_CB_ARG *sub_arg = varg;
-    struct ml_kem_import_export_st p;
+    struct ml_kem_import_st p;
     size_t len;
 
-    if (!ml_kem_import_export_decoder(params, &p))
+    if (!ml_kem_import_decoder(params, &p))
         return 0;
 
     /*
@@ -242,8 +254,71 @@ export_sub(EXPORT_CB_ARG *sub_arg, int selection, MLX_KEY *key)
             sub_arg->publen = key->xinfo->pubkey_bytes;
             sub_arg->prvlen = key->xinfo->prvkey_bytes;
         }
-        if (!EVP_PKEY_export(pkey, selection, export_sub_cb, (void *)sub_arg))
+        if (!EVP_PKEY_export(pkey, selection & OSSL_KEYMGMT_SELECT_ALL, export_sub_cb,
+                             (void *)sub_arg))
             return 0;
+    }
+    return 1;
+}
+
+static int
+export_sub_component(EXPORT_CB_ARG *sub_arg, int selection, MLX_KEY *key)
+{
+    int ml_kem_slot = key->xinfo->ml_kem_slot, need_mkey = 0, need_xkey = 0;
+    EVP_PKEY *pkey;
+
+    if ((selection & OSSL_KEYMGMT_SELECT_CLASSICAL_PUBLIC_KEY) != 0)
+        need_xkey = 1;
+
+    if ((selection & OSSL_KEYMGMT_SELECT_PQ_PUBLIC_KEY) != 0)
+        need_mkey = 1;
+
+    if (need_mkey) {
+        /*
+         * Export the parts of ML-KEM component into its storage slot key.
+         * If pubenc already retrieved, information is copied. Otherwise, export.
+         */
+        if ((selection & OSSL_KEYMGMT_SELECT_PUBLIC_KEY) != 0) {
+            sub_arg->puboff = ml_kem_slot * key->xinfo->pubkey_bytes;
+            sub_arg->publen = key->minfo->pubkey_bytes;
+
+            if (sub_arg->mpubenc != NULL && sub_arg->pubenc != NULL)
+                memcpy(sub_arg->mpubenc, sub_arg->pubenc + sub_arg->puboff, sub_arg->publen);
+        } else {
+            pkey = key->mkey;
+            sub_arg->algorithm_name = key->minfo->algorithm_name;
+            sub_arg->pubenc = sub_arg->mpubenc;
+            sub_arg->puboff = 0;
+            sub_arg->publen = key->minfo->pubkey_bytes;
+
+            if (!EVP_PKEY_export(pkey, OSSL_KEYMGMT_SELECT_PUBLIC_KEY, export_sub_cb,
+                                 (void *)sub_arg))
+                return 0;
+        }
+    }
+
+    if (need_xkey) {
+        /*
+         * Export the parts of EC component into its storage slot key.
+         * If pubenc already retrieved, information is copied. Otherwise, export.
+         */
+        if ((selection & OSSL_KEYMGMT_SELECT_PUBLIC_KEY) != 0) {
+            sub_arg->puboff = (1 - ml_kem_slot) * key->minfo->pubkey_bytes;
+            sub_arg->publen = key->xinfo->pubkey_bytes;
+
+            if (sub_arg->xpubenc != NULL && sub_arg->pubenc != NULL)
+                memcpy(sub_arg->xpubenc, sub_arg->pubenc + sub_arg->puboff, sub_arg->publen);
+        } else {
+            pkey = key->xkey;
+            sub_arg->algorithm_name = key->xinfo->algorithm_name;
+            sub_arg->pubenc = sub_arg->xpubenc;
+            sub_arg->puboff = 0;
+            sub_arg->publen = key->xinfo->pubkey_bytes;
+
+            if (!EVP_PKEY_export(pkey, OSSL_KEYMGMT_SELECT_PUBLIC_KEY, export_sub_cb,
+                                 (void *)sub_arg))
+                return 0;
+        }
     }
     return 1;
 }
@@ -255,6 +330,8 @@ static int mlx_kem_export(void *vkey, int selection, OSSL_CALLBACK *param_cb,
     OSSL_PARAM_BLD *tmpl = NULL;
     OSSL_PARAM *params = NULL;
     size_t publen;
+    size_t mpublen;
+    size_t xpublen;
     size_t prvlen;
     int ret = 0;
     EXPORT_CB_ARG sub_arg;
@@ -262,7 +339,7 @@ static int mlx_kem_export(void *vkey, int selection, OSSL_CALLBACK *param_cb,
     if (!ossl_prov_is_running() || key == NULL)
         return 0;
 
-    if ((selection & OSSL_KEYMGMT_SELECT_KEYPAIR) == 0)
+    if ((selection & (OSSL_KEYMGMT_SELECT_KEYPAIR | OSSL_KEYMGMT_SELECT_HYBRID_COMPONENT)) == 0)
         return 0;
 
     /* Fail when no key material has yet been provided */
@@ -270,13 +347,27 @@ static int mlx_kem_export(void *vkey, int selection, OSSL_CALLBACK *param_cb,
         ERR_raise(ERR_LIB_PROV, PROV_R_MISSING_KEY);
         return 0;
     }
-    publen = key->minfo->pubkey_bytes + key->xinfo->pubkey_bytes;
+    mpublen = key->minfo->pubkey_bytes;
+    xpublen = key->xinfo->pubkey_bytes;
+    publen = mpublen + xpublen;
     prvlen = key->minfo->prvkey_bytes + key->xinfo->prvkey_bytes;
     memset(&sub_arg, 0, sizeof(sub_arg));
 
     if ((selection & OSSL_KEYMGMT_SELECT_PUBLIC_KEY) != 0) {
         sub_arg.pubenc = OPENSSL_malloc(publen);
         if (sub_arg.pubenc == NULL)
+            goto err;
+    }
+
+    if ((selection & OSSL_KEYMGMT_SELECT_CLASSICAL_PUBLIC_KEY) != 0) {
+        sub_arg.xpubenc = OPENSSL_malloc(xpublen);
+        if (sub_arg.xpubenc == NULL)
+            goto err;
+    }
+
+    if ((selection & OSSL_KEYMGMT_SELECT_PQ_PUBLIC_KEY) != 0) {
+        sub_arg.mpubenc = OPENSSL_malloc(mpublen);
+        if (sub_arg.mpubenc == NULL)
             goto err;
     }
 
@@ -297,12 +388,27 @@ static int mlx_kem_export(void *vkey, int selection, OSSL_CALLBACK *param_cb,
         goto err;
 
     /* Extract sub-component key material */
-    if (!export_sub(&sub_arg, selection, key))
+    if ((selection & OSSL_KEYMGMT_SELECT_KEYPAIR) != 0 && !export_sub(&sub_arg, selection, key))
+        goto err;
+
+    /* Extract sub-component hybrid key material parts */
+    if ((selection & (OSSL_KEYMGMT_SELECT_HYBRID_COMPONENT)) != 0
+        && !export_sub_component(&sub_arg, selection, key))
         goto err;
 
     if (sub_arg.pubenc != NULL && sub_arg.pubcount == 2
         && !ossl_param_build_set_octet_string(
                 tmpl, NULL, OSSL_PKEY_PARAM_PUB_KEY, sub_arg.pubenc, publen))
+        goto err;
+
+    if (sub_arg.mpubenc != NULL && sub_arg.pubcount != 0
+        && !ossl_param_build_set_octet_string(
+                tmpl, NULL, OSSL_PKEY_PARAM_HYBRID_PQ_PUB_KEY, sub_arg.mpubenc, mpublen))
+        goto err;
+
+    if (sub_arg.xpubenc != NULL && sub_arg.pubcount != 0
+        && !ossl_param_build_set_octet_string(
+                tmpl, NULL, OSSL_PKEY_PARAM_HYBRID_CLASSICAL_PUB_KEY, sub_arg.xpubenc, xpublen))
         goto err;
 
     if (sub_arg.prvenc != NULL && sub_arg.prvcount == 2
@@ -321,13 +427,22 @@ static int mlx_kem_export(void *vkey, int selection, OSSL_CALLBACK *param_cb,
     OSSL_PARAM_BLD_free(tmpl);
     OPENSSL_secure_clear_free(sub_arg.prvenc, prvlen);
     OPENSSL_free(sub_arg.pubenc);
+    OPENSSL_free(sub_arg.mpubenc);
+    OPENSSL_free(sub_arg.xpubenc);
     return ret;
 }
 
-static const OSSL_PARAM *mlx_kem_imexport_types(int selection)
+static const OSSL_PARAM *mlx_kem_import_types(int selection)
 {
     if ((selection & OSSL_KEYMGMT_SELECT_KEYPAIR) != 0)
-        return ml_kem_import_export_list;
+        return ml_kem_import_list;
+    return NULL;
+}
+
+static const OSSL_PARAM *mlx_kem_export_types(int selection)
+{
+    if ((selection & (OSSL_KEYMGMT_SELECT_KEYPAIR | OSSL_KEYMGMT_SELECT_HYBRID_COMPONENT)) != 0)
+        return ml_kem_export_list;
     return NULL;
 }
 
@@ -414,7 +529,7 @@ static int mlx_kem_key_fromdata(MLX_KEY *key,
                                const OSSL_PARAM params[],
                                int include_private)
 {
-    struct ml_kem_import_export_st p;
+    struct ml_kem_import_st p;
     const void *pubenc = NULL, *prvenc = NULL;
     size_t pubkey_bytes, prvkey_bytes;
     size_t publen = 0, prvlen = 0;
@@ -425,7 +540,7 @@ static int mlx_kem_key_fromdata(MLX_KEY *key,
     pubkey_bytes = key->minfo->pubkey_bytes + key->xinfo->pubkey_bytes;
     prvkey_bytes = key->minfo->prvkey_bytes + key->xinfo->prvkey_bytes;
 
-    if (!ml_kem_import_export_decoder(params, &p))
+    if (!ml_kem_import_decoder(params, &p))
         return 0;
 
     /* What does the caller want to set? */
@@ -481,6 +596,8 @@ static int mlx_kem_import(void *vkey, int selection, const OSSL_PARAM params[])
                           ['PKEY_PARAM_MAX_SIZE',           'maxsize',  'int'],
                           ['PKEY_PARAM_SECURITY_CATEGORY',  'seccat',   'int'],
                           ['PKEY_PARAM_ENCODED_PUBLIC_KEY', 'pub',      'octet_string'],
+                          ['PKEY_PARAM_HYBRID_CLASSICAL_PUB_KEY', 'xpub', 'octet_string'],
+                          ['PKEY_PARAM_HYBRID_PQ_PUB_KEY',  'mpub',     'octet_string'],
                           ['PKEY_PARAM_PRIV_KEY',           'priv',     'octet_string'],
                          )); -}
 
@@ -495,11 +612,13 @@ static const OSSL_PARAM *mlx_kem_gettable_params(void *provctx)
 static int mlx_kem_get_params(void *vkey, OSSL_PARAM params[])
 {
     MLX_KEY *key = vkey;
-    OSSL_PARAM *pub, *prv = NULL;
+    OSSL_PARAM *pub, *mpub = NULL, *xpub = NULL, *prv = NULL;
     EXPORT_CB_ARG sub_arg;
     int selection;
     struct mlx_get_params_st p;
-    size_t publen = key->minfo->pubkey_bytes + key->xinfo->pubkey_bytes;
+    size_t mpublen = key->minfo->pubkey_bytes;
+    size_t xpublen = key->xinfo->pubkey_bytes;
+    size_t publen = mpublen + xpublen;
     size_t prvlen = key->minfo->prvkey_bytes + key->xinfo->prvkey_bytes;
 
     if (key == NULL || !mlx_get_params_decoder(params, &p))
@@ -545,6 +664,38 @@ static int mlx_kem_get_params(void *vkey, OSSL_PARAM params[])
             sub_arg.pubenc = pub->data;
         }
     }
+    if ((mpub = p.mpub) != NULL) {
+        if (mpub->data_type != OSSL_PARAM_OCTET_STRING)
+            return 0;
+        mpub->return_size = mpublen;
+        if (mpub->data == NULL) {
+            mpub = NULL;
+        } else if (mpub->data_size < mpublen) {
+            ERR_raise_data(ERR_LIB_PROV, PROV_R_OUTPUT_BUFFER_TOO_SMALL,
+                           "pq public key output buffer too short: %lu < %lu",
+                           (unsigned long) mpub->data_size,
+                           (unsigned long) mpublen);
+            return 0;
+        } else {
+            sub_arg.mpubenc = mpub->data;
+        }
+    }
+    if ((xpub = p.xpub) != NULL) {
+        if (xpub->data_type != OSSL_PARAM_OCTET_STRING)
+            return 0;
+        xpub->return_size = xpublen;
+        if (xpub->data == NULL) {
+            xpub = NULL;
+        } else if (xpub->data_size < xpublen) {
+            ERR_raise_data(ERR_LIB_PROV, PROV_R_OUTPUT_BUFFER_TOO_SMALL,
+                           "classical public key output buffer too short: %lu < %lu",
+                           (unsigned long) xpub->data_size,
+                           (unsigned long) xpublen);
+            return 0;
+        } else {
+            sub_arg.xpubenc = xpub->data;
+        }
+    }
     if (mlx_kem_have_prvkey(key)) {
         if ((prv = p.priv) != NULL) {
             if (prv->data_type != OSSL_PARAM_OCTET_STRING)
@@ -563,19 +714,28 @@ static int mlx_kem_get_params(void *vkey, OSSL_PARAM params[])
             }
         }
     }
-    if (pub == NULL && prv == NULL)
+    if (pub == NULL && mpub == NULL && xpub == NULL && prv == NULL)
         return 1;
 
     selection = prv == NULL ? 0 : OSSL_KEYMGMT_SELECT_PRIVATE_KEY;
     selection |= pub == NULL ? 0 : OSSL_KEYMGMT_SELECT_PUBLIC_KEY;
+    selection |= mpub == NULL ? 0 : OSSL_KEYMGMT_SELECT_PQ_PUBLIC_KEY;
+    selection |= xpub == NULL ? 0 : OSSL_KEYMGMT_SELECT_CLASSICAL_PUBLIC_KEY;
     if (key->xinfo->group_name != NULL)
         selection |= OSSL_KEYMGMT_SELECT_DOMAIN_PARAMETERS;
 
     /* Extract sub-component key material */
-    if (!export_sub(&sub_arg, selection, key))
+    if ((selection & OSSL_KEYMGMT_SELECT_KEYPAIR) != 0 && !export_sub(&sub_arg, selection, key))
+        return 0;
+
+    /* Extract sub-component hybrid key material parts */
+    if ((selection & (OSSL_KEYMGMT_SELECT_HYBRID_COMPONENT)) != 0
+        && !export_sub_component(&sub_arg, selection, key))
         return 0;
 
     if ((pub != NULL && sub_arg.pubcount != 2)
+        || (mpub != NULL && sub_arg.pubcount == 0)
+        || (xpub != NULL && sub_arg.pubcount == 0)
         || (prv != NULL && sub_arg.prvcount != 2))
         return 0;
 
@@ -806,9 +966,9 @@ static void *mlx_kem_dup(const void *vkey, int selection)
         { OSSL_FUNC_KEYMGMT_GEN_CLEANUP, (OSSL_FUNC) mlx_kem_gen_cleanup }, \
         { OSSL_FUNC_KEYMGMT_DUP, (OSSL_FUNC) mlx_kem_dup }, \
         { OSSL_FUNC_KEYMGMT_IMPORT, (OSSL_FUNC) mlx_kem_import }, \
-        { OSSL_FUNC_KEYMGMT_IMPORT_TYPES, (OSSL_FUNC) mlx_kem_imexport_types }, \
+        { OSSL_FUNC_KEYMGMT_IMPORT_TYPES, (OSSL_FUNC) mlx_kem_import_types }, \
         { OSSL_FUNC_KEYMGMT_EXPORT, (OSSL_FUNC) mlx_kem_export }, \
-        { OSSL_FUNC_KEYMGMT_EXPORT_TYPES, (OSSL_FUNC) mlx_kem_imexport_types }, \
+        { OSSL_FUNC_KEYMGMT_EXPORT_TYPES, (OSSL_FUNC) mlx_kem_export_types }, \
         OSSL_DISPATCH_END \
     }
 /* See |hybrid_vtable| above */

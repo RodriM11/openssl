@@ -404,6 +404,272 @@ static int test_non_derandomised_ml_kem(void)
     return ret == 0;
 }
 
+static int get_param_octet_string(const EVP_PKEY *key, const char *param_name,
+                                  unsigned char *buf, size_t *buf_len)
+{
+    *buf_len = 0;
+
+    if (buf_len == NULL)
+        return 1;
+
+    /* Get associated length for the desired parameter */
+    if (EVP_PKEY_get_octet_string_param(key, param_name, NULL, 0, buf_len) != 1)
+        return 0;
+
+    if (buf == NULL)
+        return 1;
+
+    /* Store the parameter information in the provided buffer */
+    if (EVP_PKEY_get_octet_string_param(key, param_name, buf, *buf_len, buf_len) != 1)
+        return 0;
+
+    return 1;
+}
+
+static int key_pair_params_get_key_pair(const EVP_PKEY *keyPair,
+                                        unsigned char *pubKey, size_t *pubKey_len,
+                                        unsigned char *privKey, size_t *privKey_len)
+{
+    int ret = 0;
+    size_t pubKey_len_check = 0, privKey_len_check = 0;
+
+    if (pubKey_len != NULL) {
+        if (!get_param_octet_string(keyPair, OSSL_PKEY_PARAM_ENCODED_PUBLIC_KEY,
+                                    pubKey, &pubKey_len_check))
+            goto out;
+
+        if ((*pubKey_len != pubKey_len_check) && (*pubKey_len > 0))
+            goto out;
+
+        *pubKey_len = pubKey_len_check;
+    }
+
+    if (privKey_len != NULL) {
+        if (!get_param_octet_string(keyPair, OSSL_PKEY_PARAM_PRIV_KEY, privKey, &privKey_len_check))
+            goto out;
+
+        if ((*privKey_len != privKey_len_check) && (*privKey_len > 0))
+            goto out;
+
+        *privKey_len = privKey_len_check;
+    }
+    ret = 1;
+out:
+    return ret;
+}
+
+static int key_pair_params_get_component_pub_keys(const EVP_PKEY *keyPair,
+                                                  unsigned char *ec_pubKey, size_t *ec_pubKey_len,
+                                                  unsigned char *pq_pubKey, size_t *pq_pubKey_len)
+{
+    int ret = 0;
+    size_t ec_pubKey_len_check = 0, pq_pubKey_len_check = 0;
+
+    if (ec_pubKey_len != NULL) {
+        if (!get_param_octet_string(keyPair, OSSL_PKEY_PARAM_HYBRID_CLASSICAL_PUB_KEY,
+                                    ec_pubKey, &ec_pubKey_len_check))
+            goto out;
+
+        if ((*ec_pubKey_len != ec_pubKey_len_check) && (*ec_pubKey_len > 0))
+            goto out;
+
+        *ec_pubKey_len = ec_pubKey_len_check;
+    }
+
+    if (pq_pubKey_len != NULL) {
+        if (!get_param_octet_string(keyPair, OSSL_PKEY_PARAM_HYBRID_PQ_PUB_KEY,
+                                    pq_pubKey, &pq_pubKey_len_check))
+            goto out;
+
+        if ((*pq_pubKey_len != pq_pubKey_len_check) && (*pq_pubKey_len > 0))
+            goto out;
+
+        *pq_pubKey_len = pq_pubKey_len_check;
+    }
+    ret = 1;
+out:
+    return ret;
+}
+
+static int get_params_collectively(const EVP_PKEY *keyPair,
+                                   unsigned char *ec_pubKey, size_t ec_pubKey_len,
+                                   unsigned char *pq_pubKey, size_t pq_pubKey_len,
+                                   unsigned char *pubKey, size_t pubKey_len,
+                                   unsigned char *privKey, size_t privKey_len)
+{
+    OSSL_PARAM params[5];
+
+    params[0] = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_ENCODED_PUBLIC_KEY,
+                                                  pubKey, pubKey_len);
+    params[1] = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_HYBRID_CLASSICAL_PUB_KEY,
+                                                  ec_pubKey, ec_pubKey_len);
+    params[2] = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_HYBRID_PQ_PUB_KEY,
+                                                  pq_pubKey, pq_pubKey_len);
+    params[3] = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_PRIV_KEY,
+                                                  privKey, privKey_len);
+    params[4] = OSSL_PARAM_construct_end();
+
+    return EVP_PKEY_get_params(keyPair, params);
+
+}
+
+static int get_params_from_export(const EVP_PKEY *keyPair,
+                                  unsigned char *ec_pubKey, size_t *ec_pubKey_len,
+                                  unsigned char *pq_pubKey, size_t *pq_pubKey_len,
+                                  unsigned char *pubKey, size_t *pubKey_len,
+                                  unsigned char *privKey, size_t *privKey_len)
+{
+    OSSL_PARAM *params = NULL;
+    const OSSL_PARAM *p = NULL;
+    int selection = OSSL_KEYMGMT_SELECT_KEYPAIR | OSSL_KEYMGMT_SELECT_HYBRID_COMPONENT;
+    int ret = 0;
+
+    if (!EVP_PKEY_todata(keyPair, selection, &params))
+        return 0;
+
+    if ((p = OSSL_PARAM_locate_const(params, OSSL_PKEY_PARAM_PUB_KEY)) == NULL
+            || !OSSL_PARAM_get_octet_string(p, (void **)&pubKey, *pubKey_len, pubKey_len))
+        goto out;
+
+    if ((p = OSSL_PARAM_locate_const(params, OSSL_PKEY_PARAM_HYBRID_CLASSICAL_PUB_KEY)) == NULL
+            || !OSSL_PARAM_get_octet_string(p, (void **)&ec_pubKey, *ec_pubKey_len, ec_pubKey_len))
+        goto out;
+
+    if ((p = OSSL_PARAM_locate_const(params, OSSL_PKEY_PARAM_HYBRID_PQ_PUB_KEY)) == NULL
+            || !OSSL_PARAM_get_octet_string(p, (void **)&pq_pubKey, *pq_pubKey_len, pq_pubKey_len))
+        goto out;
+
+    if ((p = OSSL_PARAM_locate_const(params, OSSL_PKEY_PARAM_PRIV_KEY)) == NULL
+            || !OSSL_PARAM_get_octet_string(p, (void **)&privKey, *privKey_len, privKey_len))
+        goto out;
+
+    ret = 1;
+out:
+    OSSL_PARAM_free(params);
+    return ret;
+}
+
+static int reconstitute_keys(const unsigned char *ec, const size_t ec_n,
+                             const unsigned char *pq, const size_t pq_n, int reverse,
+                             unsigned char **buf, size_t *buf_len)
+{
+    int ret = 0;
+
+    *buf_len = ec_n + pq_n;
+    if (!(*buf = (unsigned char *)malloc(*buf_len)))
+        goto out;
+
+    if (!reverse) {
+        memcpy(*buf, ec, ec_n);
+        memcpy(*buf + ec_n, pq, pq_n);
+    } else {
+        memcpy(*buf, pq, pq_n);
+        memcpy(*buf + pq_n, ec, ec_n);
+    }
+    ret = 1;
+
+out:
+    return ret;
+}
+
+static int pubKeys_verify_consistency(const unsigned char *ec_pubKey, size_t ec_pubKey_len,
+                                      const unsigned char *pq_pubKey, size_t pq_pubKey_len,
+                                      const unsigned char *comb_pubKey, size_t comb_pubKey_len)
+{
+    unsigned char *reconstitution, *reconstitution_rev;
+    size_t n;
+    int ret = 0;
+
+    if (!reconstitute_keys(ec_pubKey, ec_pubKey_len, pq_pubKey,
+                           pq_pubKey_len, 1, &reconstitution, &n))
+        goto out;
+
+    if (!reconstitute_keys(ec_pubKey, ec_pubKey_len, pq_pubKey,
+                           pq_pubKey_len, 0, &reconstitution_rev, &n))
+        goto out;
+
+    if (n != comb_pubKey_len)
+        goto free;
+
+    if (memcmp(reconstitution, comb_pubKey, n) &&
+        memcmp(reconstitution_rev, comb_pubKey, n))
+        goto free;
+    ret = 1;
+
+free:
+    free(reconstitution);
+    free(reconstitution_rev);
+
+out:
+    return ret;
+}
+
+static int test_hybrid_access_ml_kem(void)
+{
+    EVP_PKEY *key;
+    int res = 0;
+    unsigned char *pubKey = NULL, *ec_pubKey = NULL, *pq_pubKey = NULL, *privKey = NULL;
+    size_t pubKey_len = 0, ec_pubKey_len = 0, pq_pubKey_len = 0, privKey_len = 0;
+
+    /* Generate keyPair */
+    key = EVP_PKEY_Q_keygen(testctx, NULL, "X25519MLKEM768");
+    if (!TEST_ptr(key))
+        goto err;
+
+    if (!key_pair_params_get_component_pub_keys(key, NULL, &ec_pubKey_len, NULL, &pq_pubKey_len))
+        goto err;
+
+    ec_pubKey = malloc(ec_pubKey_len);
+    pq_pubKey = malloc(pq_pubKey_len);
+
+    if (!key_pair_params_get_key_pair(key, NULL, &pubKey_len, NULL, &privKey_len))
+        goto err;
+
+    pubKey = malloc(pubKey_len);
+    privKey = malloc(privKey_len);
+
+    if (!get_params_collectively(key, ec_pubKey, ec_pubKey_len, pq_pubKey, pq_pubKey_len,
+                                 pubKey, pubKey_len, privKey, privKey_len))
+        goto err;
+
+    if (!pubKeys_verify_consistency(ec_pubKey, ec_pubKey_len, pq_pubKey, pq_pubKey_len,
+                                    pubKey, pubKey_len))
+        goto err;
+
+    memset(ec_pubKey, 0, ec_pubKey_len);
+    memset(pq_pubKey, 0, pq_pubKey_len);
+
+    if (!key_pair_params_get_component_pub_keys(key, ec_pubKey, &ec_pubKey_len,
+                                                pq_pubKey, &pq_pubKey_len))
+        goto err;
+
+    if (!pubKeys_verify_consistency(ec_pubKey, ec_pubKey_len, pq_pubKey, pq_pubKey_len,
+                                    pubKey, pubKey_len))
+        goto err;
+
+    memset(ec_pubKey, 0, ec_pubKey_len);
+    memset(pq_pubKey, 0, pq_pubKey_len);
+    memset(pubKey, 0, pubKey_len);
+    memset(privKey, 0, privKey_len);
+
+    if (!get_params_from_export(key, ec_pubKey, &ec_pubKey_len, pq_pubKey, &pq_pubKey_len,
+                                pubKey, &pubKey_len, privKey, &privKey_len))
+        goto err;
+
+    if (!pubKeys_verify_consistency(ec_pubKey, ec_pubKey_len, pq_pubKey, pq_pubKey_len,
+                                    pubKey, pubKey_len))
+        goto err;
+
+    res = 1;
+ err:
+    EVP_PKEY_free(key);
+    free(ec_pubKey);
+    free(pq_pubKey);
+    free(pubKey);
+    free(privKey);
+    return res;
+}
+
 int setup_tests(void)
 {
     int test_rand = 0;
@@ -431,5 +697,6 @@ int setup_tests(void)
     }
 
     ADD_TEST(test_ml_kem);
+    ADD_TEST(test_hybrid_access_ml_kem);
     return 1;
 }

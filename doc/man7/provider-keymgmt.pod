@@ -163,6 +163,16 @@ considered.
 Indicating that the domain parameters in a key object should be
 considered.
 
+=item B<OSSL_KEYMGMT_SELECT_CLASSICAL_PUBLIC_KEY>
+
+Indicating that the classical public key data in a hybrid key object should be
+considered. (This item is only available for hybrid Post-Quantum constructions)
+
+=item B<OSSL_KEYMGMT_SELECT_CLASSICAL_PQ_KEY>
+
+Indicating that the post-quantum public key data in a hybrid key object should be
+considered. (This item is only available for hybrid Post-Quantum constructions)
+
 =item B<OSSL_KEYMGMT_SELECT_OTHER_PARAMETERS>
 
 Indicating that other parameters in a key object should be

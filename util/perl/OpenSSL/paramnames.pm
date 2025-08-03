@@ -431,6 +431,10 @@ my %params = (
     'PKEY_PARAM_ML_KEM_OUTPUT_FORMATS' => "ml-kem.output_formats",
     'PKEY_PARAM_ML_KEM_IMPORT_PCT_TYPE' => "ml-kem.import_pct_type",
 
+# Hybrid PQC parameters
+    'PKEY_PARAM_HYBRID_CLASSICAL_PUB_KEY' => "hybrid-classical-pub",
+    'PKEY_PARAM_HYBRID_PQ_PUB_KEY' => "hybrid-pq-pub",
+
 # Key generation parameters
     'PKEY_PARAM_FFC_TYPE' =>         "type",
     'PKEY_PARAM_FFC_PBITS' =>        "pbits",
